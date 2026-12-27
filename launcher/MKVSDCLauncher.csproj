@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Keep in step with Branding.LauncherExe and AppVersion.Launcher. -->
+    <AssemblyName>MKvsDC Launcher</AssemblyName>
+    <Version>0.2.1</Version>
+    <RootNamespace>MKVSDCLauncher</RootNamespace>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DebugType>none</DebugType>
+    <!-- Drawn by the launcher itself, option "make-icon" (Program.cs, Theme.DrawMark). -->
+    <ApplicationIcon Condition="Exists('launcher.ico')">launcher.ico</ApplicationIcon>
+    <!-- Unreachable code: the branches behind the constants Updater.Enabled and Setup.DlcUi. -->
+    <NoWarn>$(NoWarn);CS0162</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The letters of titles and menu entries (SIL Open Font License, see Fonts/Amarante-OFL.txt and CREDITS.md). -->
+    <EmbeddedResource Include="Fonts\Amarante-Regular.ttf" LogicalName="Amarante.ttf" />
+    <EmbeddedResource Include="Fonts\Amarante-OFL.txt" LogicalName="Amarante-OFL.txt" />
+    <!-- XenosRecomp's shader_common.h, as patched for MKvsDC: ShaderCache.cs hands it to XenosRecomp.exe on the
+         player's PC. third_party/XenosRecomp is fetched, not committed (tools/nr_fetch_third_party.py). -->
+    <EmbeddedResource Include="..\third_party\XenosRecomp\XenosRecomp\shader_common.h" LogicalName="shader_common.h" Link="shader_common.h" />
+  </ItemGroup>
+</Project>

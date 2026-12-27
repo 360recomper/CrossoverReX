@@ -1,0 +1,13 @@
+# ReXGlue manifest (Xbox 360, title 4D5707E9).
+# One module: default.xex (Unreal Engine 3). assets\default.xex is the TU1 (0.0.1.1)
+# standalone xex made by tools/xex_tu.py; see NOTES.md "Title update".
+
+[project]
+name = "mkvsdc"
+sdk_version = "0.10.0"
+game_root = "assets"
+
+[entrypoint]
+file_path = "assets/default.xex"
+out_directory_path = "generated/default"
+includes = ["config/functions.toml"]

@@ -1,0 +1,39 @@
+--- a/XenosRecomp/shader_common.h
++++ b/XenosRecomp/shader_common.h
+@@ -80,6 +80,8 @@
+ #define g_SwappedBlendWeights      vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 316)
+ #define g_SwappedPositions         vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 320)
+ #define g_SintTexcoords            vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 324)
++// This game (UE3): lightmap coordinates come in as COLOR0 FLOAT16_2, swapped like every 16-bit pair.
++#define g_SwappedColors            vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 344)
+ #define g_ShadowPcfScale           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 328)
+ // EA MMA: 1 when the game's viewport depth range is inverted (MinZ > MaxZ, its reversed-Z buffer).
+ // D3D12 needs MinZ <= MaxZ, so the host swaps the range and the vertex shader flips z instead.
+@@ -115,6 +117,7 @@
+     uint g_SintTexcoords : packoffset(c20.y); \
+     float g_ShadowPcfScale : packoffset(c20.z); \
+     float g_DepthFlip : packoffset(c20.w); \
++    uint g_SwappedColors : packoffset(c21.z); \
+     float4 g_ScreenSpace : packoffset(c22); \
+     int g_VertexIdBase : packoffset(c23.x); \
+     uint2 g_VfetchStreamBytes : packoffset(c23.y); \
+--- a/XenosRecomp/shader_recompiler.cpp
++++ b/XenosRecomp/shader_recompiler.cpp
+@@ -429,6 +429,9 @@
+     case DeclUsage::Position:
+         print("swapFloats(g_SwappedPositions, ");
+         break;
++    case DeclUsage::Color:
++        print("swapFloats(g_SwappedColors, ");
++        break;
+     }
+ #else
+     switch (findResult->second.usage)
+@@ -480,6 +483,7 @@
+ 
+     case DeclUsage::BlendWeight:
+     case DeclUsage::Position:
++    case DeclUsage::Color:
+         print(", {})", uint32_t(findResult->second.usageIndex));
+         break;
+     }

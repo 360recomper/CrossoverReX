@@ -1,0 +1,43 @@
+--- a/XenosRecomp/shader_common.h
++++ b/XenosRecomp/shader_common.h
+@@ -7,6 +7,8 @@
+ #define SPEC_CONSTANT_DHEN3N_NORMAL     (1 << 5)
+ // EA MMA: normals/tangents packed as D3DDECLTYPE_DEC3N 0x2A2187 (three signed 10-bit lanes, x low).
+ #define SPEC_CONSTANT_DEC3N_NORMAL      (1 << 6)
++// This game (UE3): normals/tangents packed as D3DDECLTYPE_UBYTE4 (R8G8B8A8_UINT against a float4 VS input).
++#define SPEC_CONSTANT_UBYTE4_NORMAL     (1 << 7)
+ 
+ #ifdef UNLEASHED_RECOMP
+     #define SPEC_CONSTANT_BICUBIC_GI_FILTER (1 << 2)
+@@ -335,6 +337,10 @@
+ // DEC3N normal decode; IA binds as R32_UINT so lane .x carries the raw bits (asuint recovers them).
+ float4 tfetchR11G11B10(float4 value)
+ {
++    if (g_SpecConstants() & SPEC_CONSTANT_UBYTE4_NORMAL)
++    {
++        return float4(asuint(value));
++    }
+     if (g_SpecConstants() & SPEC_CONSTANT_DEC3N_NORMAL)
+     {
+         uint v = asuint(value.x);
+--- a/XenosRecomp/shader_recompiler.cpp
++++ b/XenosRecomp/shader_recompiler.cpp
+@@ -409,15 +409,15 @@
+     switch (findResult->second.usage)
+     {
+     case DeclUsage::Normal:
+-        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL | SPEC_CONSTANT_DEC3N_NORMAL;
++        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL | SPEC_CONSTANT_DEC3N_NORMAL | SPEC_CONSTANT_UBYTE4_NORMAL;
+         print("tfetchR11G11B10(swapFloats(g_SwappedNormals, ");
+         break;
+     case DeclUsage::Tangent:
+-        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL | SPEC_CONSTANT_DEC3N_NORMAL;
++        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL | SPEC_CONSTANT_DEC3N_NORMAL | SPEC_CONSTANT_UBYTE4_NORMAL;
+         print("tfetchR11G11B10(swapFloats(g_SwappedTangents, ");
+         break;
+     case DeclUsage::Binormal:
+-        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL | SPEC_CONSTANT_DEC3N_NORMAL;
++        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL | SPEC_CONSTANT_DEC3N_NORMAL | SPEC_CONSTANT_UBYTE4_NORMAL;
+         print("tfetchR11G11B10(swapFloats(g_SwappedBinormals, ");
+         break;
+     case DeclUsage::BlendWeight:

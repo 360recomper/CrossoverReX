@@ -1,0 +1,355 @@
+diff --git a/XenosRecomp/main.cpp b/XenosRecomp/main.cpp
+index 8c51476..18c076f 100644
+--- a/XenosRecomp/main.cpp
++++ b/XenosRecomp/main.cpp
+@@ -174,8 +174,11 @@ int main(int argc, char** argv)
+ 
+                 if ((shaderContainer->flags & 0xFFFFFF00) == 0x102A1100 &&
+                     dataSize <= (fileSize - i) &&
+-                    shaderContainer->field1C == 0 &&
+-                    shaderContainer->field20 == 0)
++                    // EA MMA: flag 0x20 = a vertex shader with a second, position-only shader
++                    // (+0x1C/+0x20 point at it, after the main microcode). The main shader is
++                    // translated; the hash still covers the whole container.
++                    ((shaderContainer->field1C == 0 && shaderContainer->field20 == 0) ||
++                     (shaderContainer->flags & 0x20) != 0))
+                 {
+                     XXH64_hash_t hash = XXH3_64bits(shaderContainer, dataSize);
+                     auto shader = shaders.try_emplace(hash);
+@@ -233,6 +236,20 @@ int main(int argc, char** argv)
+                 shader.specConstantsMask = recompiler.specConstantsMask;
+                 shader.flags = recompiler.computedFetch ? 1u : 0u;
+ 
++                // EA MMA dev aid: XENOS_RECOMP_HLSL_OVERRIDE=<dir> replaces a shader's HLSL with
++                // <dir>/<HASH 16 hex>.hlsl (same hash as the dump header), to instrument one shader.
++                if (const char* overrideDir = std::getenv("XENOS_RECOMP_HLSL_OVERRIDE"))
++                {
++                    auto overridePath = std::filesystem::path(overrideDir) / fmt::format("{:016X}.hlsl", hash);
++                    if (std::filesystem::exists(overridePath))
++                    {
++                        size_t overrideSize = 0;
++                        auto overrideData = readAllBytes(overridePath.string().c_str(), overrideSize);
++                        recompiler.out.assign(reinterpret_cast<const char*>(overrideData.get()), overrideSize);
++                        fmt::println("override: {}", overridePath.string());
++                    }
++                }
++
+                 if (!hlslDumpDir.empty())
+                 {
+                     auto path = std::filesystem::path(hlslDumpDir) /
+diff --git a/XenosRecomp/pch.h b/XenosRecomp/pch.h
+index 5b39977..9589e89 100644
+--- a/XenosRecomp/pch.h
++++ b/XenosRecomp/pch.h
+@@ -19,6 +19,7 @@
+ #include <string>
+ #include <unordered_map>
+ #include <unordered_set>
++#include <set>
+ #include <vector>
+ #include <xxhash.h>
+ #include <zstd.h>
+diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
+index 6d8a497..30bd538 100644
+--- a/XenosRecomp/shader_common.h
++++ b/XenosRecomp/shader_common.h
+@@ -5,6 +5,8 @@
+ #define SPEC_CONSTANT_ALPHA_TEST        (1 << 1)
+ // SvR 2008: normals/tangents packed as D3DDECLTYPE_DHEN3N (x 10 bits, y 11, z 11, signed).
+ #define SPEC_CONSTANT_DHEN3N_NORMAL     (1 << 5)
++// EA MMA: normals/tangents packed as D3DDECLTYPE_DEC3N 0x2A2187 (three signed 10-bit lanes, x low).
++#define SPEC_CONSTANT_DEC3N_NORMAL      (1 << 6)
+ 
+ #ifdef UNLEASHED_RECOMP
+     #define SPEC_CONSTANT_BICUBIC_GI_FILTER (1 << 2)
+@@ -36,7 +38,9 @@
+     X(BlendIndices,  1, 16) \
+     X(Color,         2, 17) \
+     X(PointSize,     0, 18) \
+-    X(Binormal,      0, 19)
++    X(Binormal,      0, 19) \
++    X(TexCoord,      7, 20)
++// EA MMA: TEXCOORD7 (22 character vertex shaders) at 20.
+ // UFC 3: locations 16-19 (second bone set, COLOR2, PSIZE, BINORMAL) go past Vulkan's guaranteed 16;
+ // fine on D3D12 (32 inputs), the only API UFC's native renderer builds.
+ 
+@@ -70,9 +74,13 @@ struct PushConstants
+ #define g_SwappedPositions         vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 320)
+ #define g_SintTexcoords            vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 324)
+ #define g_ShadowPcfScale           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 328)
++// EA MMA: 1 when the game's viewport depth range is inverted (MinZ > MaxZ, its reversed-Z buffer).
++// D3D12 needs MinZ <= MaxZ, so the host swaps the range and the vertex shader flips z instead.
++#define g_DepthFlip                vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 332)
+ // SvR 2008: window-pixel to clip-space conversion for draws made with the viewport transform off
+ // (D3DRS_VIEWPORTENABLE FALSE: the vertex shader outputs window pixels); identity otherwise.
+ #define g_ScreenSpace              vk::RawBufferLoad<float4>(g_PushConstants.SharedConstants + 352)
++#define g_LoopConstantRaw(n)       vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 1024 + (n)*4)
+ #else
+ #define g_Booleans                 vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 256)
+ #define g_SwappedTexcoords         vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 260)
+@@ -99,10 +107,14 @@ struct PushConstants
+     uint g_SwappedPositions : packoffset(c20.x); \
+     uint g_SintTexcoords : packoffset(c20.y); \
+     float g_ShadowPcfScale : packoffset(c20.z); \
++    float g_DepthFlip : packoffset(c20.w); \
+     float4 g_ScreenSpace : packoffset(c22); \
+     int g_VertexIdBase : packoffset(c23.x); \
+     uint2 g_VfetchStreamBytes : packoffset(c23.y); \
+-    uint4 g_VfetchElements[24] : packoffset(c40);
++    uint4 g_VfetchElements[24] : packoffset(c40); \
++    uint4 g_LoopConstants[8] : packoffset(c64);
++
++#define g_LoopConstantRaw(n) (g_LoopConstants[(n) / 4][(n) % 4])
+ 
+ #define g_Booleans(i) (g_BooleansArr[(i) / 4][(i) % 4])
+ #else
+@@ -118,6 +130,11 @@ uint g_SpecConstants();
+ #endif
+ 
+ #ifdef REBLUE_RECOMP
++// EA MMA: Xenos loop constant N (VS 0..15, PS 16..31) as the game wrote it: count | start << 8 | step << 16
++// (step signed). Unpacked like a literal int4 definition (count, start, step, 0).
++#define loopConst(n) int4(int(g_LoopConstantRaw(n) & 0xFFu), int((g_LoopConstantRaw(n) >> 8) & 0xFFu), \
++                         int(g_LoopConstantRaw(n) << 8) >> 24, 0)
++
+ // Test Xenos boolean register N in the unified VS(0..127)/PS(128..255) file.
+ #define BOOL_BIT(n) ((g_Booleans((n) / 32u) & (1u << ((n) & 31u))) != 0)
+ #endif
+@@ -141,6 +158,14 @@ uint2 getTexture2DDimensions(Texture2D<float4> texture)
+     return dimensions;
+ }
+ 
++// EA MMA: a fetch with texel coordinates (tx_coord_denorm). The small bias keeps a whole-number coordinate
++// inside its texel after the divide (point sampling picks texel floor(coordinate)).
++float2 denormCoord2D(uint resourceDescriptorIndex, float2 texCoord)
++{
++    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
++    return (texCoord + 1.0 / 512.0) / getTexture2DDimensions(texture);
++}
++
+ float4 tfetch2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+ {
+     Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
+@@ -284,10 +309,33 @@ float4 tfetchCubeLod0(uint resourceDescriptorIndex, uint samplerDescriptorIndex,
+     return g_TextureCubeDescriptorHeap[resourceDescriptorIndex].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z], 0);
+ }
+ 
++// EA MMA: register-LOD fetches (setTexLOD + useRegLod) sample the level the shader set.
++float4 tfetch2DLevel(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset, float lod)
++{
++    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
++    return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture), lod);
++}
++
++float4 tfetch3DLevel(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float lod)
++{
++    return g_Texture3DDescriptorHeap[resourceDescriptorIndex].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord, lod);
++}
++
++float4 tfetchCubeLevel(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, inout CubeMapData cubeMapData, float lod)
++{
++    return g_TextureCubeDescriptorHeap[resourceDescriptorIndex].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z], lod);
++}
++
+ #ifdef REBLUE_RECOMP
+ // DEC3N normal decode; IA binds as R32_UINT so lane .x carries the raw bits (asuint recovers them).
+ float4 tfetchR11G11B10(float4 value)
+ {
++    if (g_SpecConstants() & SPEC_CONSTANT_DEC3N_NORMAL)
++    {
++        uint v = asuint(value.x);
++        int3 i = int3(uint3(v << 22, v << 12, v << 2)) >> 22;
++        return float4(max(float3(i) / 511.0, -1.0), 0.0);
++    }
+     if (g_SpecConstants() & SPEC_CONSTANT_DHEN3N_NORMAL)
+     {
+         uint v = asuint(value.x);
+diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
+index c72574a..ad9992c 100644
+--- a/XenosRecomp/shader_recompiler.cpp
++++ b/XenosRecomp/shader_recompiler.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "shader_recompiler.h"
+ #include "shader_common.h"
+ 
+@@ -408,15 +409,15 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
+     switch (findResult->second.usage)
+     {
+     case DeclUsage::Normal:
+-        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL;
++        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL | SPEC_CONSTANT_DEC3N_NORMAL;
+         print("tfetchR11G11B10(swapFloats(g_SwappedNormals, ");
+         break;
+     case DeclUsage::Tangent:
+-        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL;
++        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL | SPEC_CONSTANT_DEC3N_NORMAL;
+         print("tfetchR11G11B10(swapFloats(g_SwappedTangents, ");
+         break;
+     case DeclUsage::Binormal:
+-        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL;
++        specConstantsMask |= SPEC_CONSTANT_R11G11B10_NORMAL | SPEC_CONSTANT_DHEN3N_NORMAL | SPEC_CONSTANT_DEC3N_NORMAL;
+         print("tfetchR11G11B10(swapFloats(g_SwappedBinormals, ");
+         break;
+     case DeclUsage::BlendWeight:
+@@ -514,6 +515,21 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
+ 
+ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicubic)
+ {
++    // EA MMA: setTexLOD (the SSS pass samples normal/flex/AO at a fixed level 3). The level is the
++    // source register's first swizzled component; useRegLod fetches read it back as texLod.
++    if (instr.opcode == FetchOpcode::SetTextureLod)
++    {
++        if (instr.isPredicated)
++        {
++            indent();
++            println("if ({}p0)", instr.predCondition ? "" : "!");
++        }
++        indent();
++        println("{}texLod = r{}.{};", instr.isPredicated ? "\t" : "", uint32_t(instr.srcRegister),
++                SWIZZLES[instr.srcSwizzle & 0x3]);
++        return;
++    }
++
+     if (instr.opcode != FetchOpcode::TextureFetch && instr.opcode != FetchOpcode::GetTextureWeights)
+         return;
+ 
+@@ -639,6 +655,10 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+     {
+         out += "Lod0";
+     }
++    const bool regLod = instr.opcode == FetchOpcode::TextureFetch && instr.useRegLod &&
++        instr.dimension != TextureDimension::Texture1D;
++    if (regLod)
++        out += "Level";
+ 
+ #ifdef UNLEASHED_RECOMP
+     if (bicubic)
+@@ -646,7 +666,16 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+ #endif
+ 
+     print("({0}_Texture{1}DescriptorIndex, {0}_SamplerDescriptorIndex, ", constNamePtr, dimension);
++    // EA MMA: tx_coord_denorm = the coordinates are texels, not 0..1 (the crowd's vertex shader reads its pose
++    // matrices from a 147x8 texture at texel (bone * 3 + k, frame)). XENOS_RECOMP_NO_DENORM=1 = the old path.
++    static const bool noDenorm = std::getenv("XENOS_RECOMP_NO_DENORM") != nullptr;
++    const bool denorm = instr.texCoordDenorm && !noDenorm && instr.opcode == FetchOpcode::TextureFetch &&
++        instr.dimension == TextureDimension::Texture2D;
++    if (denorm)
++        print("denormCoord2D({}_Texture2DDescriptorIndex, ", constNamePtr);
+     printSrcRegister(componentCount);
++    if (denorm)
++        out += ")";
+ 
+     switch (instr.dimension)
+     {
+@@ -658,6 +687,10 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
+         break;
+     }
+ 
++    // lodBias is in 1/32 steps.
++    if (regLod)
++        print(", texLod + {}", instr.lodBias / 32.0f);
++
+     out += ").";
+ 
+     printDstSwizzle(instr.dstSwizzle, true);
+@@ -2003,6 +2036,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+                 println("\tint4 i{} = int4({}, {}, {}, {});",
+                     (definition->registerIndex - 8992) / 4 + i, x, y, z, w);
++                literalIntConstants.insert((definition->registerIndex - 8992) / 4 + i);
+             }
+             definitions += 2;
+             definitions += definition->count;
+@@ -2084,6 +2118,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+     out += "\tint a0 = 0;\n";
+     out += "\tint aL = 0;\n";
++    // EA MMA: Xenos loop constants are (count, start, step); aLi counts iterations so aL can start at
++    // .y and advance by .z (POST_SSS blur: i31 = (12, 1, 1), taps 1..12 after its own centre tap).
++    out += "\tint aLi = 0;\n";
++    // EA MMA: setTexLOD writes the level that register-LOD fetches (useRegLod) sample.
++    out += "\tfloat texLod = 0.0;\n";
++    out += "\t//@RUNTIME_INT_CONSTANTS@\n";
+     out += "\tbool p0 = false;\n";
+     out += "\tfloat ps = 0.0;\n";
+     out += "\tfloat4 coIssue = 0.0;\n";
+@@ -2435,20 +2475,23 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 break;
+ 
+             case ControlFlowOpcode::LoopStart:
++                if (literalIntConstants.count(uint32_t(cfInstr.loopStart.loopId)) == 0)
++                    runtimeIntConstants.insert(uint32_t(cfInstr.loopStart.loopId));
+                 if (simpleControlFlow)
+                 {
+                     indent();
+                 #ifdef UNLEASHED_RECOMP
+                     print("[unroll] ");
+                 #endif
+-                    println("for (aL = 0; aL < i{}.x; aL++)", uint32_t(cfInstr.loopStart.loopId));
++                    println("for (aL = i{0}.y, aLi = 0; aLi < i{0}.x; aLi++, aL += i{0}.z)", uint32_t(cfInstr.loopStart.loopId));
+                     indent();
+                     out += "{\n";
+                     ++indentation;
+                 }
+                 else 
+                 {
+-                    out += "\t\t\taL = 0;\n";
++                    println("\t\t\taL = i{}.y;", uint32_t(cfInstr.loopStart.loopId));
++                    out += "\t\t\taLi = 0;\n";
+                 }
+                 break;
+ 
+@@ -2461,8 +2504,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 }
+                 else
+                 {
+-                    out += "\t\t\t++aL;\n";
+-                    println("\t\t\tif (aL < i{}.x)", uint32_t(cfInstr.loopEnd.loopId));
++                    println("\t\t\taL += i{}.z;", uint32_t(cfInstr.loopEnd.loopId));
++                    out += "\t\t\t++aLi;\n";
++                    println("\t\t\tif (aLi < i{}.x)", uint32_t(cfInstr.loopEnd.loopId));
+                     out += "\t\t\t{\n";
+                     println("\t\t\t\tpc = {};", uint32_t(cfInstr.loopEnd.address));
+                     out += "\t\t\t\tcontinue;\n";
+@@ -2644,6 +2688,8 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                     {
+                 #ifdef REBLUE_RECOMP
+                         out += "\toPos.xy = oPos.xy * g_ScreenSpace.xy + g_ScreenSpace.zw * oPos.w;\n";
++                        // EA MMA: inverted viewport depth range (g_DepthFlip, shader_common.h).
++                        out += "\tif (g_DepthFlip != 0.0) oPos.z = oPos.w - oPos.z;\n";
+                 #endif
+                         out += "\toPos.xy += g_HalfPixelOffset * oPos.w;\n";
+                     }
+@@ -2704,6 +2750,16 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         }
+     }
+ 
++    {
++        // EA MMA: run-time loop constants (POSTFX light shafts: i16 = sample count).
++        std::string runtimeInts;
++        for (uint32_t id : runtimeIntConstants)
++            runtimeInts += fmt::format("\tint4 i{0} = loopConst({0});\n", id);
++        const std::string marker = "\t//@RUNTIME_INT_CONSTANTS@\n";
++        if (auto at = out.find(marker); at != std::string::npos)
++            out.replace(at, marker.size(), runtimeInts);
++    }
++
+ #ifdef UNLEASHED_RECOMP
+     if (hasMtxProjection)
+         out += "\t}\n";
+diff --git a/XenosRecomp/shader_recompiler.h b/XenosRecomp/shader_recompiler.h
+index b332132..0380bb7 100644
+--- a/XenosRecomp/shader_recompiler.h
++++ b/XenosRecomp/shader_recompiler.h
+@@ -35,6 +35,10 @@ struct ShaderRecompiler : StringBuffer
+     // Structured if/else emission: instruction indices where a "} else {" is
+     // emitted (then-branch close is part of the event, not ifEndLabels).
+     std::unordered_set<uint32_t> elseLabels;
++    // EA MMA: loop (integer) constants the shader defines literally, and the ones it uses without a
++    // definition (set by the game at run time; read from g_LoopConstants).
++    std::unordered_set<uint32_t> literalIntConstants;
++    std::set<uint32_t> runtimeIntConstants;
+     uint32_t specConstantsMask = 0;
+ 
+ #ifdef UNLEASHED_RECOMP

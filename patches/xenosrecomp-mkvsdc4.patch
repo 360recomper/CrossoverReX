@@ -1,0 +1,155 @@
+--- a/XenosRecomp/shader_common.h
++++ b/XenosRecomp/shader_common.h
+@@ -165,29 +165,47 @@ uint2 getTexture2DDimensions(Texture2D<float4> texture)
+     return dimensions;
+ }
+ 
++// Xbox 360 Xenos GPUSIGN_GAMMA (TextureSign::kGamma) piecewise-linear gamma-to-linear decode.
++// Bit 31 of resourceDescriptorIndex requests this decode when the guest texture has kGamma on RGB.
++float4 xenosPwlToLinear(float4 c)
++{
++    float3 x = c.rgb;
++    float3 l = x * 0.25;
++    l = select(x >= (64.0 / 255.0),  (x - (64.0 / 255.0))  * 0.5 + (16.0 / 255.0), l);
++    l = select(x >= (128.0 / 255.0), (x - (128.0 / 255.0))       + (48.0 / 255.0), l);
++    l = select(x >= (192.0 / 255.0), (x - (192.0 / 255.0)) * (143.0 / 63.0) + (112.0 / 255.0), l);
++    return float4(l, c.a);
++}
++
+ // EA MMA: a fetch with texel coordinates (tx_coord_denorm). The small bias keeps a whole-number coordinate
+ // inside its texel after the divide (point sampling picks texel floor(coordinate)).
+ float2 denormCoord2D(uint resourceDescriptorIndex, float2 texCoord)
+ {
+-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
++    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu];
+     return (texCoord + 1.0 / 512.0) / getTexture2DDimensions(texture);
+ }
+ 
+ float4 tfetch2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+ {
+-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
+-    return texture.SVR_SAMPLE(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture));
++    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu];
++    float4 c = texture.SVR_SAMPLE(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture));
++    if ((resourceDescriptorIndex & 0x80000000u) != 0)
++        c = xenosPwlToLinear(c);
++    return c;
+ }
+ 
+ float4 tfetch2DLod0(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+ {
+-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
+-    return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture), 0);
++    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu];
++    float4 c = texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture), 0);
++    if ((resourceDescriptorIndex & 0x80000000u) != 0)
++        c = xenosPwlToLinear(c);
++    return c;
+ }
+ 
+ float2 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+ {
+-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
++    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu];
+     return select(isnan(texCoord), 0.0, frac(texCoord * getTexture2DDimensions(texture) + offset - 0.5));
+ }
+ 
+@@ -195,7 +213,7 @@ float2 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, f
+ // Bilinear-filtered shadow compare over the four neighboring depth texels.
+ float shadowCmp2D(uint resourceDescriptorIndex, float2 texCoord, float ref)
+ {
+-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
++    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu];
+     int2 dimensions = int2(getTexture2DDimensions(texture));
+     float2 coord = texCoord * dimensions - 0.5;
+     float2 weights = frac(coord);
+@@ -253,7 +271,7 @@ float h1(float a)
+ 
+ float4 tfetch2DBicubic(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+ {
+-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
++    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu];
+     SamplerState samplerState = g_SamplerDescriptorHeap[samplerDescriptorIndex];
+     uint2 dimensions = getTexture2DDimensions(texture);
+     
+@@ -285,12 +303,18 @@ float4 tfetch2DBicubic(uint resourceDescriptorIndex, uint samplerDescriptorIndex
+ 
+ float4 tfetch3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord)
+ {
+-    return g_Texture3DDescriptorHeap[resourceDescriptorIndex].SVR_SAMPLE(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord);
++    float4 c = g_Texture3DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu].SVR_SAMPLE(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord);
++    if ((resourceDescriptorIndex & 0x80000000u) != 0)
++        c = xenosPwlToLinear(c);
++    return c;
+ }
+ 
+ float4 tfetch3DLod0(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord)
+ {
+-    return g_Texture3DDescriptorHeap[resourceDescriptorIndex].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord, 0);
++    float4 c = g_Texture3DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord, 0);
++    if ((resourceDescriptorIndex & 0x80000000u) != 0)
++        c = xenosPwlToLinear(c);
++    return c;
+ }
+ 
+ struct CubeMapData
+@@ -308,29 +332,44 @@ struct CubeMapData
+ 
+ float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, inout CubeMapData cubeMapData)
+ {
+-    return g_TextureCubeDescriptorHeap[resourceDescriptorIndex].SVR_SAMPLE(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z]);
++    float4 c = g_TextureCubeDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu].SVR_SAMPLE(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z]);
++    if ((resourceDescriptorIndex & 0x80000000u) != 0)
++        c = xenosPwlToLinear(c);
++    return c;
+ }
+ 
+ float4 tfetchCubeLod0(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, inout CubeMapData cubeMapData)
+ {
+-    return g_TextureCubeDescriptorHeap[resourceDescriptorIndex].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z], 0);
++    float4 c = g_TextureCubeDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z], 0);
++    if ((resourceDescriptorIndex & 0x80000000u) != 0)
++        c = xenosPwlToLinear(c);
++    return c;
+ }
+ 
+ // EA MMA: register-LOD fetches (setTexLOD + useRegLod) sample the level the shader set.
+ float4 tfetch2DLevel(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset, float lod)
+ {
+-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
+-    return texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture), lod);
++    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu];
++    float4 c = texture.SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture), lod);
++    if ((resourceDescriptorIndex & 0x80000000u) != 0)
++        c = xenosPwlToLinear(c);
++    return c;
+ }
+ 
+ float4 tfetch3DLevel(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float lod)
+ {
+-    return g_Texture3DDescriptorHeap[resourceDescriptorIndex].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord, lod);
++    float4 c = g_Texture3DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord, lod);
++    if ((resourceDescriptorIndex & 0x80000000u) != 0)
++        c = xenosPwlToLinear(c);
++    return c;
+ }
+ 
+ float4 tfetchCubeLevel(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, inout CubeMapData cubeMapData, float lod)
+ {
+-    return g_TextureCubeDescriptorHeap[resourceDescriptorIndex].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z], lod);
++    float4 c = g_TextureCubeDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z], lod);
++    if ((resourceDescriptorIndex & 0x80000000u) != 0)
++        c = xenosPwlToLinear(c);
++    return c;
+ }
+ 
+ #ifdef REBLUE_RECOMP
+@@ -433,7 +472,7 @@ float4 max4(float4 src0)
+ 
+ float2 getPixelCoord(uint resourceDescriptorIndex, float2 texCoord)
+ {
+-    return getTexture2DDimensions(g_Texture2DDescriptorHeap[resourceDescriptorIndex]) * texCoord;
++    return getTexture2DDimensions(g_Texture2DDescriptorHeap[resourceDescriptorIndex & 0x7FFFFFFFu]) * texCoord;
+ }
+ 
+ float computeMipLevel(float2 pixelCoord)
